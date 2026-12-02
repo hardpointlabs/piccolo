@@ -1,10 +1,7 @@
 use std::{any::TypeId, hash::BuildHasherDefault};
 
 use ahash::AHasher;
-use gc_arena::{
-    allocator_api::MetricsAlloc, arena::Root, lock::RefLock, Collect, DynamicRootSet, Gc, Mutation,
-    Rootable,
-};
+use gc_arena::{arena::Root, lock::RefLock, Collect, DynamicRootSet, Gc, Mutation, Rootable};
 use hashbrown::{hash_map, HashMap};
 
 use crate::{
@@ -30,7 +27,7 @@ impl<'gc, T: Default> Singleton<'gc> for T {
 /// A collection of stashed values and [`Singleton`]s.
 ///
 /// Generally, there is one globally accessible `Registry` per [`Lua`](crate::Lua) instance.
-type SingletonMap<'gc> = HashMap<TypeId, Any<'gc>, BuildHasherDefault<AHasher>, MetricsAlloc<'gc>>;
+type SingletonMap<'gc> = HashMap<TypeId, Any<'gc>, BuildHasherDefault<AHasher>>;
 
 #[derive(Copy, Clone, Collect)]
 #[collect(no_drop)]
@@ -41,8 +38,7 @@ pub struct Registry<'gc> {
 
 impl<'gc> Registry<'gc> {
     pub fn new(mc: &Mutation<'gc>) -> Self {
-        let singletons =
-            HashMap::with_hasher_in(BuildHasherDefault::default(), MetricsAlloc::new(mc));
+        let singletons = HashMap::with_hasher(BuildHasherDefault::default());
 
         Self {
             roots: DynamicRootSet::new(mc),
@@ -57,7 +53,7 @@ impl<'gc> Registry<'gc> {
     pub fn singleton<S>(&self, ctx: Context<'gc>) -> &'gc Root<'gc, S>
     where
         S: for<'a> Rootable<'a> + 'static,
-        Root<'gc, S>: Sized + Singleton<'gc> + Collect,
+        Root<'gc, S>: Sized + Singleton<'gc> + Collect<'gc>,
     {
         let mut singletons = self.singletons.borrow_mut(&ctx);
         match singletons.entry(TypeId::of::<S>()) {

@@ -75,13 +75,6 @@ where
     // Rust may change in the future to allow for a workable lifetime on `AsyncSequence` to prevent
     // this. This should allow soundly giving the `AsyncSequence` object a bare pointer to the
     // internals of its `BoxSequence` parent.
-    //
-    // NOTE: We are not bothering to mark the `Rc` allocation here in the GC metrics. Since
-    // `DynamicRootSet` and `SequenceImpl` are always non-zero size, creating an async sequence
-    // always marks some external allocation anyway, so this is just a small inaccuracy rather
-    // than a potential way for Lua to allocate an arbitrary amount of un-marked memory.
-    //
-    // This will be much easier to handle properly when `allocator_api` is stable.
     let shared = Rc::new(SharedSlot::new());
 
     let roots = DynamicRootSet::new(mc);

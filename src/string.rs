@@ -7,10 +7,9 @@ use std::{
 
 use ahash::AHasher;
 use gc_arena::{
-    allocator_api::MetricsAlloc, barrier::Unlock, lock::RefLock, metrics::Metrics, Collect,
-    Collection, Gc, GcWeak, Mutation, Static,
+    barrier::Unlock, collect::Trace, lock::RefLock, Collect, Gc, GcWeak, Mutation, Static,
 };
-use hashbrown::{hash_map, raw::RawTable, HashMap};
+use hashbrown::{hash_map, HashMap, HashTable};
 
 use crate::compiler::string_utils::{debug_utf8_lossy, display_utf8_lossy};
 
@@ -44,14 +43,12 @@ impl<'gc> String<'gc> {
         #[repr(C)]
         struct Owned {
             header: StringInner,
-            metrics: Metrics,
         }
 
         impl Drop for Owned {
             fn drop(&mut self) {
                 match self.header.buffer {
                     Buffer::Indirect(ptr) => unsafe {
-                        self.metrics.mark_external_deallocation(ptr.len());
                         drop(Box::from_raw(ptr as *mut [u8]));
                     },
                     Buffer::Inline(_) => unreachable!(),
@@ -59,14 +56,11 @@ impl<'gc> String<'gc> {
             }
         }
 
-        let metrics = mc.metrics().clone();
-        metrics.mark_external_allocation(s.len());
         let owned = Owned {
             header: StringInner {
                 hash: str_hash(&s),
                 buffer: Buffer::Indirect(Box::into_raw(s)),
             },
-            metrics,
         };
         // SAFETY: We know we can cast to `StringInner` because `Owned` is `#[repr(C)]`
         String(unsafe { Gc::cast::<StringInner>(Gc::new(mc, owned)) })
@@ -224,29 +218,24 @@ impl<'gc> Hash for String<'gc> {
     }
 }
 
-struct InternedDynStringsInner<'gc>(
-    RefLock<RawTable<(GcWeak<'gc, StringInner>, u64), MetricsAlloc<'gc>>>,
-);
+struct InternedDynStringsInner<'gc>(RefLock<HashTable<(GcWeak<'gc, StringInner>, u64)>>);
 
 #[derive(Copy, Clone, Collect)]
 #[collect(no_drop)]
 struct InternedDynStrings<'gc>(Gc<'gc, InternedDynStringsInner<'gc>>);
 
-unsafe impl<'gc> Collect for InternedDynStringsInner<'gc> {
-    fn trace(&self, cc: &Collection) {
+unsafe impl<'gc> Collect<'gc> for InternedDynStringsInner<'gc> {
+    fn trace<T: Trace<'gc>>(&self, cc: &mut T) {
         // SAFETY: No new Gc pointers are adopted or reparented.
         let mut dyn_strings = unsafe { self.0.unlock_unchecked() }.borrow_mut();
-        unsafe {
-            for bucket in dyn_strings.iter() {
-                let s = bucket.as_ref().0;
-                if s.is_dropped(cc) {
-                    // SAFETY: it is okay to erase items yielded by the iterator.
-                    dyn_strings.erase(bucket);
-                } else {
-                    s.trace(cc);
-                }
+        dyn_strings.retain(|(s, _)| {
+            if s.is_dropped() {
+                false
+            } else {
+                cc.trace_gc_weak(GcWeak::erase(*s));
+                true
             }
-        }
+        });
     }
 }
 
@@ -254,7 +243,7 @@ impl<'gc> InternedDynStrings<'gc> {
     fn new(mc: &Mutation<'gc>) -> Self {
         Self(Gc::new(
             mc,
-            InternedDynStringsInner(RefLock::new(RawTable::new_in(MetricsAlloc::new(mc)))),
+            InternedDynStringsInner(RefLock::new(HashTable::new())),
         ))
     }
 
@@ -262,26 +251,28 @@ impl<'gc> InternedDynStrings<'gc> {
         // SAFETY: If a new string is added, we call the write barrier.
         let mut dyn_strings = unsafe { self.0 .0.unlock_unchecked() }.borrow_mut();
 
-        // SAFETY: The RawTable outlives the iterator
-        unsafe {
-            for bucket in dyn_strings.iter_hash(str_hash(s)) {
-                let (key, _) = *bucket.as_ref();
-                if let Some(st) = key.upgrade(mc).map(String::from_inner) {
-                    if st == s {
-                        return st;
-                    }
-                } else {
-                    // SAFETY: it is okay to erase items yielded by the iterator.
-                    dyn_strings.erase(bucket);
-                }
-            }
+        let hash = str_hash(s);
+
+        // Remove any dead strings with a matching hash that we come across.
+        while let Ok(dead) = dyn_strings.find_entry(hash, |(key, _)| key.upgrade(mc).is_none()) {
+            dead.remove();
+        }
+
+        if let Some(st) = dyn_strings
+            .find(hash, |(key, _)| {
+                key.upgrade(mc)
+                    .is_some_and(|st| String::from_inner(st).as_bytes() == s)
+            })
+            .and_then(|(key, _)| key.upgrade(mc))
+        {
+            return String::from_inner(st);
         }
 
         // SAFETY: We are going to modify the dyn_strings table, so call the write barrier.
         Gc::write(mc, self.0);
 
         let s = String::from_slice(mc, s);
-        dyn_strings.insert(
+        dyn_strings.insert_unique(
             s.stored_hash(),
             (Gc::downgrade(s.into_inner()), s.stored_hash()),
             |(_, hash)| *hash,
@@ -295,17 +286,13 @@ impl<'gc> InternedDynStrings<'gc> {
 #[collect(no_drop)]
 struct InternedStaticStrings<'gc>(Gc<'gc, RefLock<StaticStringMap<'gc>>>);
 
-type StaticStringMap<'gc> =
-    HashMap<Static<*const [u8]>, String<'gc>, BuildHasherDefault<AHasher>, MetricsAlloc<'gc>>;
+type StaticStringMap<'gc> = HashMap<Static<*const [u8]>, String<'gc>, BuildHasherDefault<AHasher>>;
 
 impl<'gc> InternedStaticStrings<'gc> {
     fn new(mc: &Mutation<'gc>) -> Self {
         Self(Gc::new(
             mc,
-            RefLock::new(HashMap::with_hasher_in(
-                BuildHasherDefault::default(),
-                MetricsAlloc::new(mc),
-            )),
+            RefLock::new(HashMap::with_hasher(BuildHasherDefault::default())),
         ))
     }
 

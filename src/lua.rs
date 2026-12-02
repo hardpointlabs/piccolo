@@ -91,7 +91,7 @@ impl<'gc> Context<'gc> {
     pub fn singleton<S>(self) -> &'gc Root<'gc, S>
     where
         S: for<'a> Rootable<'a> + 'static,
-        Root<'gc, S>: Sized + Singleton<'gc> + Collect,
+        Root<'gc, S>: Sized + Singleton<'gc> + Collect<'gc>,
     {
         self.state.registry.singleton::<S>(self)
     }
@@ -189,27 +189,27 @@ impl Lua {
         })
     }
 
-    /// Size of all memory used by this Lua context.
+    /// The number of live `Gc` allocations in this Lua context.
     ///
-    /// This is equivalent to `self.gc_metrics().total_allocation()`. This counts all `Gc` allocated
-    /// memory and also all data Lua datastructures held inside `Gc`, as they are tracked as
-    /// "external allocations" in `gc-arena`.
-    pub fn total_memory(&self) -> usize {
-        self.gc_metrics().total_allocation()
+    /// This is equivalent to `self.gc_metrics().total_gc_count()`. Since `gc-arena` 0.7, garbage
+    /// collection is paced purely by the number of `Gc` allocations, and the size in bytes of
+    /// allocations (and of data held by them, such as table storage) is no longer tracked.
+    pub fn total_gc_count(&self) -> usize {
+        self.gc_metrics().total_gc_count()
     }
 
-    /// Finish the current collection cycle completely, calls `gc_arena::Arena::collect_all()`.
+    /// Finish the current collection cycle completely, calls `gc_arena::Arena::finish_cycle()`.
     pub fn gc_collect(&mut self) {
         if self.arena.collection_phase() != CollectionPhase::Sweeping {
-            self.arena.mark_all().unwrap().finalize(|fc, root| {
+            self.arena.finish_marking().unwrap().finalize(|fc, root| {
                 root.finalizers.prepare(fc);
             });
-            self.arena.mark_all().unwrap().finalize(|fc, root| {
+            self.arena.finish_marking().unwrap().finalize(|fc, root| {
                 root.finalizers.finalize(fc);
             });
         }
 
-        self.arena.collect_all();
+        self.arena.finish_cycle();
         assert!(self.arena.collection_phase() == CollectionPhase::Sleeping);
     }
 
@@ -232,7 +232,9 @@ impl Lua {
     where
         F: for<'gc> FnOnce(Context<'gc>) -> T,
     {
-        const COLLECTOR_GRANULARITY: f64 = 1024.0;
+        // Allocation debt is measured in `Gc` allocations, so this is roughly equivalent to the
+        // previous granularity of 1024 bytes of allocation.
+        const COLLECTOR_GRANULARITY: f64 = 32.0;
 
         let r = self.arena.mutate(move |mc, state| f(state.ctx(mc)));
         if self.arena.metrics().allocation_debt() > COLLECTOR_GRANULARITY {
@@ -243,11 +245,11 @@ impl Lua {
                     marked.finalize(|fc, root| {
                         root.finalizers.prepare(fc);
                     });
-                    self.arena.mark_all().unwrap().finalize(|fc, root| {
+                    self.arena.finish_marking().unwrap().finalize(|fc, root| {
                         root.finalizers.finalize(fc);
                     });
                     // Immediately transition to `CollectionPhase::Sweeping`.
-                    self.arena.mark_all().unwrap().start_sweeping();
+                    self.arena.finish_marking().unwrap().start_sweeping();
                 }
             }
         }

@@ -17,10 +17,9 @@ repository = "https://github.com/kyren/piccolo"
 
 [workspace.dependencies]
 ahash = "0.8"
-allocator-api2 = "0.2"
 anyhow = "1.0"
-gc-arena = { git = "https://github.com/kyren/gc-arena", rev = "5a7534b883b703f23cfb8c3cfdf033460aa77ea9", features = ["allocator-api2", "hashbrown"] }
-hashbrown = { version = "0.14", features = ["raw"] }
+gc-arena = { version = "0.7", features = ["hashbrown"] }
+hashbrown = "0.17"
 rand = { version = "0.8", features = ["small_rng"] }
 serde = "1.0"
 thiserror = "1.0"
@@ -39,7 +38,6 @@ repository.workspace = true
 
 [dependencies]
 ahash.workspace = true
-allocator-api2.workspace = true
 anyhow.workspace = true
 gc-arena.workspace = true
 hashbrown.workspace = true

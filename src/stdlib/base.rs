@@ -329,7 +329,11 @@ pub fn load_base<'gc>(ctx: Context<'gc>) {
         Callback::from_fn(&ctx, move |ctx, _, mut stack| {
             match stack.consume::<Option<String>>(ctx)? {
                 Some(arg) if arg == "count" => {
-                    stack.into_back(ctx, ctx.metrics().total_allocation() as f64 / 1024.0);
+                    // `gc-arena` no longer tracks allocation sizes, only the number of live `Gc`
+                    // pointers, so this is a count of live objects (in thousands) rather than a
+                    // count of kilobytes as in PUC-Rio Lua. It is still useful as a relative
+                    // measure of heap size.
+                    stack.into_back(ctx, ctx.metrics().total_gc_count() as f64 / 1024.0);
                 }
                 Some(_) => {
                     return Err("bad argument to 'collectgarbage'".into_value(ctx).into());
