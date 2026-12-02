@@ -1,16 +1,36 @@
-use std::collections::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 use gc_arena::Rootable;
 
 use crate::{
-    meta_ops::StringLib, BoxSequence, Callback, CallbackReturn, Context, Error, FromValue,
-    IntoValue, Sequence, String, Value, Variadic,
+    meta_ops::StringLib, Callback, CallbackReturn, Context, FromValue, IntoValue, String, Value,
+    Variadic,
 };
 
 mod format;
+mod pattern;
+
+use pattern::Cap;
 
 /// The longest string `string.rep` will build, in bytes.
 const MAX_REP_LEN: usize = i32::MAX as usize;
+
+/// The Lua value for a capture.
+fn cap_value<'gc>(ctx: Context<'gc>, cap: Cap<'_>) -> Value<'gc> {
+    match cap {
+        Cap::Str(bytes) => Value::String(ctx.intern(bytes)),
+        Cap::Pos(pos) => Value::Integer(pos),
+    }
+}
+
+fn is_truthy(v: Value<'_>) -> bool {
+    !matches!(v, Value::Nil | Value::Boolean(false))
+}
+
+/// The state of a `string.gmatch` iterator, kept alive by the iterator callback.
+#[derive(gc_arena::Collect)]
+#[collect(require_static)]
+struct GmatchRoot(Rc<RefCell<pattern::Gmatch>>);
 
 pub fn load_string<'gc>(ctx: Context<'gc>) {
     // Populate the shared string library table so method calls on strings see it.
@@ -147,32 +167,23 @@ pub fn load_string<'gc>(ctx: Context<'gc>) {
         ctx,
         "find",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
-            let (s, pattern, init, plain) =
-                stack.consume::<(String, String, Option<i64>, Option<bool>)>(ctx)?;
-            let plain = plain.unwrap_or(false);
-
-            let pattern = pattern.to_str()?;
-            let s = s.to_str()?;
-
-            let Some((start, end, captures)) =
-                lsonar::find(s, pattern, init.map(|i| i as isize), plain).map_err(|err| {
-                    let err = err.to_string();
-                    err.into_value(ctx)
-                })?
-            else {
-                stack.replace(ctx, Value::Nil);
-                return Ok(CallbackReturn::Return);
-            };
-
-            stack.clear();
-            stack.into_back(ctx, start as i64);
-            stack.into_back(ctx, end as i64);
-
-            for capture in captures {
-                stack.into_back(ctx, capture)
+            let (s, p, init, plain) = stack.consume::<(String, String, Option<i64>, Value)>(ctx)?;
+            match pattern::find(s.as_bytes(), p.as_bytes(), init, is_truthy(plain)) {
+                Ok(Some(found)) => {
+                    stack.clear();
+                    stack.into_back(ctx, found.start as i64 + 1);
+                    stack.into_back(ctx, found.end as i64);
+                    for cap in found.captures {
+                        stack.into_back(ctx, cap_value(ctx, cap));
+                    }
+                    Ok(CallbackReturn::Return)
+                }
+                Ok(None) => {
+                    stack.replace(ctx, Value::Nil);
+                    Ok(CallbackReturn::Return)
+                }
+                Err(msg) => Err(msg.into_value(ctx).into()),
             }
-
-            Ok(CallbackReturn::Return)
         }),
     );
 
@@ -180,27 +191,21 @@ pub fn load_string<'gc>(ctx: Context<'gc>) {
         ctx,
         "match",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
-            let (s, pattern, init) = stack.consume::<(String, String, Option<i64>)>(ctx)?;
-
-            let pattern = pattern.to_str()?;
-            let s = s.to_str()?;
-
-            let Some(captures) =
-                lsonar::r#match(s, pattern, init.map(|i| i as isize)).map_err(|err| {
-                    let err = err.to_string();
-                    err.into_value(ctx)
-                })?
-            else {
-                stack.replace(ctx, Value::Nil);
-                return Ok(CallbackReturn::Return);
-            };
-
-            stack.clear();
-            for capture in captures {
-                stack.into_back(ctx, capture)
+            let (s, p, init) = stack.consume::<(String, String, Option<i64>)>(ctx)?;
+            match pattern::r#match(s.as_bytes(), p.as_bytes(), init) {
+                Ok(Some(found)) => {
+                    stack.clear();
+                    for cap in found.captures {
+                        stack.into_back(ctx, cap_value(ctx, cap));
+                    }
+                    Ok(CallbackReturn::Return)
+                }
+                Ok(None) => {
+                    stack.replace(ctx, Value::Nil);
+                    Ok(CallbackReturn::Return)
+                }
+                Err(msg) => Err(msg.into_value(ctx).into()),
             }
-
-            Ok(CallbackReturn::Return)
         }),
     );
 
@@ -208,70 +213,28 @@ pub fn load_string<'gc>(ctx: Context<'gc>) {
         ctx,
         "gmatch",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
-            use std::{rc::Rc, sync::Mutex};
-
-            #[derive(gc_arena::Collect, Clone)]
-            #[collect(require_static)]
-            struct GMatchIteratorWrapper(Rc<Mutex<lsonar::gmatch::GMatchIterator>>);
-
-            impl GMatchIteratorWrapper {
-                fn new(iter: lsonar::gmatch::GMatchIterator) -> Self {
-                    Self(Rc::new(Mutex::new(iter)))
-                }
-            }
-
-            impl<'gc> Sequence<'gc> for GMatchIteratorWrapper {
-                fn poll(
-                    self: std::pin::Pin<&mut Self>,
-                    ctx: Context<'gc>,
-                    _exec: crate::Execution<'gc, '_>,
-                    mut stack: crate::Stack<'gc, '_>,
-                ) -> Result<crate::SequencePoll<'gc>, Error<'gc>> {
-                    stack.clear();
-                    let root = Rc::clone(&self.0);
-                    let mut root = root.lock().map_err(|err| {
-                        let err = err.to_string();
-                        err.into_value(ctx)
-                    })?;
-                    match root.next() {
-                        Some(captures) => {
-                            let captures = captures.map_err(|err| {
-                                let err = err.to_string();
-                                err.into_value(ctx)
-                            })?;
-                            for capture in captures {
-                                stack.into_back(ctx, capture)
-                            }
-                            Ok(crate::SequencePoll::Return)
-                        }
-                        None => {
-                            stack.into_back(ctx, Value::Nil);
-                            Ok(crate::SequencePoll::Return)
-                        }
+            let (s, p, init) = stack.consume::<(String, String, Option<i64>)>(ctx)?;
+            let state = pattern::Gmatch::new(s.as_bytes().to_vec(), p.as_bytes().to_vec(), init);
+            let root = GmatchRoot(Rc::new(RefCell::new(state)));
+            let iter = Callback::from_fn_with(&ctx, root, |root, ctx, _, mut stack| {
+                stack.clear();
+                let next = root.0.borrow_mut().next_with(|caps| {
+                    Ok(caps
+                        .iter()
+                        .map(|cap| cap_value(ctx, *cap))
+                        .collect::<Vec<_>>())
+                });
+                match next {
+                    Ok(Some(values)) => {
+                        stack.extend(values);
+                        Ok(CallbackReturn::Return)
                     }
+                    // No more matches: return nothing, which ends a generic `for`.
+                    Ok(None) => Ok(CallbackReturn::Return),
+                    Err(msg) => Err(msg.into_value(ctx).into()),
                 }
-            }
-
-            let (s, pattern) = stack.consume::<(String, String)>(ctx)?;
-
-            let s = s.to_str()?;
-            let pattern = pattern.to_str()?;
-
-            let iter = lsonar::gmatch(s, pattern).map_err(|err| {
-                let err = err.to_string();
-                err.into_value(ctx)
-            })?;
-
-            let root = GMatchIteratorWrapper::new(iter);
-
-            let gmatch = Callback::from_fn_with(&ctx, root, |root, ctx, _, _| {
-                Ok(CallbackReturn::Sequence(BoxSequence::new(
-                    &ctx,
-                    root.clone(),
-                )))
             });
-
-            stack.replace(ctx, gmatch);
+            stack.replace(ctx, iter);
             Ok(CallbackReturn::Return)
         }),
     );
@@ -280,66 +243,47 @@ pub fn load_string<'gc>(ctx: Context<'gc>) {
         ctx,
         "gsub",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
-            let (s, pattern, repl, n) =
-                stack.consume::<(String, String, Value, Option<i64>)>(ctx)?;
-
-            let pattern = pattern.to_str()?;
-            let s = s.to_str()?;
-
-            let (value, n) = match repl {
-                Value::String(repl) => lsonar::gsub(
-                    s,
-                    pattern,
-                    lsonar::Repl::String(repl.to_str()?),
-                    n.map(|n| n as usize),
-                )
-                .map_err(|err| {
-                    let err = err.to_string();
-                    err.into_value(ctx)
-                })?,
-                Value::Table(repl) => {
-                    let mut map = HashMap::with_capacity(repl.length() as usize); // TODO: we need work with `Table` directly
-                    for (key, value) in repl.iter() {
-                        let key = key.into_string(ctx).ok_or_else(|| {
-                            Error::from_value(
-                                "key must be a `string`, `number` or `integer`".into_value(ctx),
-                            )
-                        })?;
-                        let value = value.into_string(ctx).ok_or_else(|| {
-                            Error::from_value(
-                                "value must be a `string`, `number`, or `integer`".into_value(ctx),
-                            )
-                        })?;
-                        map.insert(
-                            key.display_lossy().to_string(),
-                            value.display_lossy().to_string(),
-                        );
+            let (s, p, repl, n) = stack.consume::<(String, String, Value, Option<i64>)>(ctx)?;
+            let (subject, pat) = (s.as_bytes(), p.as_bytes());
+            let result = match repl {
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                    let repl = repl.into_string(ctx).expect("a string or number converts");
+                    pattern::gsub(subject, pat, n, |caps| {
+                        pattern::expand_replacement(repl.as_bytes(), caps).map(Some)
+                    })
+                }
+                Value::Table(table) => pattern::gsub(subject, pat, n, |caps| {
+                    let key = cap_value(ctx, caps.get(0)?);
+                    let value = table.get_value(ctx, key);
+                    match value {
+                        Value::Nil | Value::Boolean(false) => Ok(None),
+                        Value::String(_) | Value::Integer(_) | Value::Number(_) => {
+                            let text = value.into_string(ctx).expect("a string or number converts");
+                            Ok(Some(text.as_bytes().to_vec()))
+                        }
+                        other => Err(format!(
+                            "invalid replacement value (a {})",
+                            other.type_name()
+                        )),
                     }
-                    lsonar::gsub(s, pattern, lsonar::Repl::Table(&map), n.map(|n| n as usize))
-                        .map_err(|err| {
-                            let err = err.to_string();
-                            err.into_value(ctx)
-                        })?
-                }
+                }),
                 Value::Function(_) => {
-                    return Err("function replacements are not supported by string.gsub"
-                        .into_value(ctx)
-                        .into());
+                    Err("function replacements are not supported by string.gsub".to_owned())
                 }
-                _ => {
-                    return Err(
-                        "invalid `repl` value, expected `string`, `table` or `function`"
-                            .into_value(ctx)
-                            .into(),
-                    )
-                }
+                other => Err(format!(
+                    "bad argument #3 to 'gsub' (string/function/table expected, got {})",
+                    other.type_name()
+                )),
             };
-
-            stack.clear();
-            stack.into_back(ctx, value);
-            stack.into_back(ctx, n as i64);
-
-            Ok(CallbackReturn::Return)
+            match result {
+                Ok((out, count)) => {
+                    stack.clear();
+                    stack.into_back(ctx, ctx.intern(&out));
+                    stack.into_back(ctx, count);
+                    Ok(CallbackReturn::Return)
+                }
+                Err(msg) => Err(msg.into_value(ctx).into()),
+            }
         }),
     );
 
