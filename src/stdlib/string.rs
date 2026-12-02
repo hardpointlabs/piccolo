@@ -1,6 +1,14 @@
 use gc_arena::Rootable;
 
-use crate::{meta_ops::StringLib, Callback, CallbackReturn, Context, FromValue, String, Value};
+use crate::{
+    meta_ops::StringLib, Callback, CallbackReturn, Context, FromValue, IntoValue, String, Value,
+    Variadic,
+};
+
+mod format;
+
+/// The longest string `string.rep` will build, in bytes.
+const MAX_REP_LEN: usize = i32::MAX as usize;
 
 pub fn load_string<'gc>(ctx: Context<'gc>) {
     // Populate the shared string library table so method calls on strings see it.
@@ -100,7 +108,65 @@ pub fn load_string<'gc>(ctx: Context<'gc>) {
         }),
     );
 
+    string.set_field(
+        ctx,
+        "rep",
+        Callback::from_fn(&ctx, |ctx, _, mut stack| {
+            let (string, n, sep) = stack.consume::<(String, i64, Option<String>)>(ctx)?;
+            let sep = sep.as_ref().map_or(&[][..], |sep| sep.as_bytes());
+            match repeat(string.as_bytes(), n, sep) {
+                Some(repeated) => {
+                    let repeated = ctx.intern(&repeated);
+                    stack.replace(ctx, repeated);
+                    Ok(CallbackReturn::Return)
+                }
+                None => Err("resulting string too large".into_value(ctx).into()),
+            }
+        }),
+    );
+
+    string.set_field(
+        ctx,
+        "format",
+        Callback::from_fn(&ctx, |ctx, _, mut stack| {
+            let (fmt, Variadic(args)) = stack.consume::<(String, Variadic<Vec<Value>>)>(ctx)?;
+            match format::format(fmt.as_bytes(), &args) {
+                Ok(formatted) => {
+                    let formatted = ctx.intern(&formatted);
+                    stack.replace(ctx, formatted);
+                    Ok(CallbackReturn::Return)
+                }
+                Err(msg) => Err(msg.into_value(ctx).into()),
+            }
+        }),
+    );
+
     ctx.set_global("string", string);
+}
+
+/// `string.rep`: `s` repeated `n` times with `sep` between copies. Returns `None` if the result
+/// would be longer than [`MAX_REP_LEN`].
+fn repeat(s: &[u8], n: i64, sep: &[u8]) -> Option<Vec<u8>> {
+    let count = usize::try_from(n).unwrap_or(0);
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let total = s
+        .len()
+        .checked_mul(count)?
+        .checked_add(sep.len().checked_mul(count - 1)?)?;
+    if total > MAX_REP_LEN {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(total);
+    for i in 0..count {
+        if i > 0 {
+            out.extend_from_slice(sep);
+        }
+        out.extend_from_slice(s);
+    }
+    Some(out)
 }
 
 fn sub(string: &[u8], i: i64, j: Option<i64>) -> Result<&[u8], std::num::TryFromIntError> {
