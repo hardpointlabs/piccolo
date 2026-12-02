@@ -1,10 +1,10 @@
 use std::io::Write;
 
-use gc_arena::Collect;
+use gc_arena::{Collect, Rootable};
 use thiserror::Error;
 
 use crate::async_callback::{AsyncSequence, Locals};
-use crate::{async_sequence, SequenceReturn, Stack};
+use crate::{async_sequence, SequenceReturn, Singleton, Stack};
 use crate::{
     table::InvalidTableKey, Callback, CallbackReturn, Context, Function, IntoValue, Table, Value,
 };
@@ -179,12 +179,32 @@ fn get_metamethod<'gc>(
         .filter(|v| !v.is_nil())
 }
 
+/// The `string` library table, shared by the `string` global and by method calls on strings
+/// (`s:sub(1)`), which Lua resolves through the string metatable's `__index`.
+///
+/// It lives in a per-`Lua` singleton so that a script overwriting or clearing the `string` global
+/// does not change method lookup on strings.
+#[derive(Copy, Clone, Collect)]
+#[collect(no_drop)]
+pub struct StringLib<'gc>(pub Table<'gc>);
+
+impl<'gc> Singleton<'gc> for StringLib<'gc> {
+    fn create(ctx: Context<'gc>) -> Self {
+        Self(Table::new(&ctx))
+    }
+}
+
 pub fn index<'gc>(
     ctx: Context<'gc>,
     table: Value<'gc>,
     key: Value<'gc>,
 ) -> Result<MetaResult<'gc, 2>, MetaOperatorError> {
     let idx = match table {
+        // Strings have no fields of their own; lookups go to the string library.
+        Value::String(_) => {
+            let lib = ctx.singleton::<Rootable![StringLib<'_>]>().0;
+            return Ok(MetaResult::Value(lib.get_value(ctx, key)));
+        }
         Value::Table(table) => {
             let v = table.get_value(ctx, key);
             if !v.is_nil() {

@@ -1,7 +1,10 @@
-use crate::{Callback, CallbackReturn, Context, FromValue, String, Table, Value};
+use gc_arena::Rootable;
+
+use crate::{meta_ops::StringLib, Callback, CallbackReturn, Context, FromValue, String, Value};
 
 pub fn load_string<'gc>(ctx: Context<'gc>) {
-    let string = Table::new(&ctx);
+    // Populate the shared string library table so method calls on strings see it.
+    let string = ctx.singleton::<Rootable![StringLib<'_>]>().0;
 
     string.set_field(
         ctx,
