@@ -73,3 +73,12 @@ assert(not pcall(format, "%d", {}))
 assert(not pcall(format, "%y", 1))
 assert(not pcall(format, "%123d", 1))
 assert(not pcall(format, "%"))
+
+-- NaN prints with the sign bit of the platform's NaN, as C printf does. The sign of `0 / 0`
+-- differs between CPUs, so only the unsigned NaN is checked exactly.
+do
+    local nan = string.format("%g", 0 / 0)
+    assert(nan == "nan" or nan == "-nan")
+    assert(string.format("%g", math.abs(0 / 0)) == "nan")
+    assert(string.format("%05g", math.abs(0 / 0)) == "  nan")
+end

@@ -48,4 +48,5 @@ thiserror.workspace = true
 
 [dev-dependencies]
 clap = { version = "4.5", features = ["cargo"] }
+proptest = "1.12.0"
 rustyline = "14.0"

@@ -10,12 +10,66 @@ env:
 
 jobs:
   build:
-
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: useblacksmith/checkout@v1
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        cache: false # use Blacksmith's caching instead
+    - name: Sticky disk - cargo registry
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-registry
+        path: ~/.cargo/registry
+    - name: Sticky disk - cargo git
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-git
+        path: ~/.cargo/git
+    - name: Sticky disk - target
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-target
+        path: target
     - name: Build
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+
+  differential:
+    # Compares the pattern matcher with stock Lua 5.4 on generated cases. Runs only after the
+    # build and tests pass. PICCOLO_STOCK_LUA makes a missing interpreter a failure here.
+    needs: build
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    env:
+      PICCOLO_STOCK_LUA: lua5.4
+      PROPTEST_CASES: 2000
+
+    steps:
+    - uses: useblacksmith/checkout@v1
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        cache: false # use Blacksmith's caching instead
+    - name: Sticky disk - cargo registry
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-registry
+        path: ~/.cargo/registry
+    - name: Sticky disk - cargo git
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-git
+        path: ~/.cargo/git
+    - name: Sticky disk - target
+      uses: useblacksmith/stickydisk@v1
+      with:
+        key: ${{ github.repository }}-cargo-target
+        path: target
+    - name: Install stock Lua 5.4
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y lua5.4
+        lua5.4 -v
+    - name: Pattern differential tests
+      run: cargo test --test pattern_differential --verbose

@@ -235,7 +235,7 @@ fn format_int(out: &mut Vec<u8>, spec: &Spec, conv: u8, n: i64) {
 
 fn format_float(out: &mut Vec<u8>, spec: &Spec, conv: u8, n: f64) {
     let upper = conv.is_ascii_uppercase();
-    let negative = n.is_sign_negative() && !n.is_nan();
+    let negative = n.is_sign_negative();
     let a = n.abs();
     let prefix = sign_prefix(spec, negative);
 
