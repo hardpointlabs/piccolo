@@ -1,3 +1,16 @@
+## [Unreleased]
+* Update to `gc-arena` 0.7 (from a pre-0.6 git revision) and `hashbrown` 0.17.
+  * `gc-arena` no longer tracks allocation sizes, collection is now paced
+    purely by the number of live `Gc` pointers. `Lua::total_memory` is replaced
+    by `Lua::total_gc_count`, and `collectgarbage("count")` now reports live
+    objects (in thousands) rather than kilobytes.
+  * `MetricsAlloc` no longer exists, so internal collections (and the public
+    fields of `FunctionPrototype`) use the global allocator.
+  * `Collect` now has a `'gc` lifetime parameter, so bounds like `C: Collect`
+    in piccolo's public API are now `C: Collect<'gc>`. `Sequence` now has
+    `DynCollect<'gc>` as a supertrait in place of `Collect`, which is
+    implemented automatically for any `Collect<'gc>` type.
+
 ## [0.3.3]
 * Bugfix to not reset live threads held in upvalues of dead threads.
 
