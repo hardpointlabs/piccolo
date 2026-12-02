@@ -141,6 +141,9 @@ impl Default for Lua {
 
 impl Lua {
     /// Create a new `Lua` instance with no parts of the stdlib loaded.
+    // The closure is needed: passing `State::new` directly loses the higher-ranked lifetime that
+    // `Arena::new` requires, so clippy's `redundant_closure` suggestion does not compile here.
+    #[allow(clippy::redundant_closure)]
     pub fn empty() -> Self {
         Lua {
             arena: Arena::<Rootable![State<'_>]>::new(|mc| State::new(mc)),

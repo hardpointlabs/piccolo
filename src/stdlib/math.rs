@@ -236,6 +236,12 @@ pub fn load_float<'gc>(ctx: Context<'gc>, math: Table<'gc>) {
 
     math.set_field(
         ctx,
+        "pow",
+        callback("pow", &ctx, |_, (x, y): (f64, f64)| Some(x.powf(y))),
+    );
+
+    math.set_field(
+        ctx,
         "sqrt",
         callback("sqrt", &ctx, |_, v: f64| Some(v.sqrt())),
     );

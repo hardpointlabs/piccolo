@@ -1,4 +1,4 @@
-use std::{fmt, hash::Hash, i64, mem};
+use std::{fmt, hash::Hash, mem};
 
 use allocator_api2::vec;
 use gc_arena::{allocator_api::MetricsAlloc, Collect, Gc, Mutation};
@@ -209,13 +209,13 @@ impl<'gc> RawTable<'gc> {
 
             let mut optimal_size = 0;
             let mut total = 0;
-            for i in 0..USIZE_BITS {
+            for (i, &count) in array_counts.iter().enumerate() {
                 if (1 << i) / 2 >= array_total {
                     break;
                 }
 
-                if array_counts[i] > 0 {
-                    total += array_counts[i];
+                if count > 0 {
+                    total += count;
                     if total > (1 << i) / 2 {
                         optimal_size = 1 << i;
                     }

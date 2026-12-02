@@ -16,11 +16,7 @@ pub enum Constant<S> {
 
 impl<S> Constant<S> {
     pub fn to_bool(&self) -> bool {
-        match self {
-            Self::Nil => false,
-            Self::Boolean(false) => false,
-            _ => true,
-        }
+        !matches!(self, Self::Nil | Self::Boolean(false))
     }
 
     pub fn not(&self) -> Constant<S> {
@@ -58,10 +54,8 @@ impl<S: AsRef<[u8]>> Constant<S> {
                 let a = trim_whitespace(a.as_ref());
                 if let Some(i) = read_integer(a) {
                     Some(Constant::Integer(i))
-                } else if let Some(n) = read_float(a) {
-                    Some(Constant::Number(n))
                 } else {
-                    None
+                    read_float(a).map(Constant::Number)
                 }
             }
             _ => None,

@@ -30,12 +30,13 @@ impl<'gc, T: Default> Singleton<'gc> for T {
 /// A collection of stashed values and [`Singleton`]s.
 ///
 /// Generally, there is one globally accessible `Registry` per [`Lua`](crate::Lua) instance.
+type SingletonMap<'gc> = HashMap<TypeId, Any<'gc>, BuildHasherDefault<AHasher>, MetricsAlloc<'gc>>;
+
 #[derive(Copy, Clone, Collect)]
 #[collect(no_drop)]
 pub struct Registry<'gc> {
     roots: DynamicRootSet<'gc>,
-    singletons:
-        Gc<'gc, RefLock<HashMap<TypeId, Any<'gc>, BuildHasherDefault<AHasher>, MetricsAlloc<'gc>>>>,
+    singletons: Gc<'gc, RefLock<SingletonMap<'gc>>>,
 }
 
 impl<'gc> Registry<'gc> {

@@ -42,7 +42,7 @@ pub enum ThreadMode {
 #[error("bad thread mode: {found:?}{}", if let Some(expected) = *.expected {
         format!(", expected {:?}", expected)
     } else {
-        format!("")
+        std::string::String::new()
     })]
 pub struct BadThreadMode {
     pub found: ThreadMode,
@@ -369,11 +369,7 @@ impl<'gc> ThreadState<'gc> {
                 let stack_size = proto.stack_size as usize;
                 let given_params = self.stack.len() - bottom;
 
-                let var_params = if given_params > fixed_params {
-                    given_params - fixed_params
-                } else {
-                    0
-                };
+                let var_params = given_params.saturating_sub(fixed_params);
                 self.stack[bottom..].rotate_right(var_params);
                 let base = bottom + var_params;
 

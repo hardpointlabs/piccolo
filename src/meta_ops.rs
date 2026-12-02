@@ -1,10 +1,10 @@
 use std::io::Write;
 
-use gc_arena::Collect;
+use gc_arena::{Collect, Rootable};
 use thiserror::Error;
 
 use crate::async_callback::{AsyncSequence, Locals};
-use crate::{async_sequence, SequenceReturn, Stack};
+use crate::{async_sequence, SequenceReturn, Singleton, Stack};
 use crate::{
     table::InvalidTableKey, Callback, CallbackReturn, Context, Function, IntoValue, Table, Value,
 };
@@ -179,12 +179,32 @@ fn get_metamethod<'gc>(
         .filter(|v| !v.is_nil())
 }
 
+/// The `string` library table, shared by the `string` global and by method calls on strings
+/// (`s:sub(1)`), which Lua resolves through the string metatable's `__index`.
+///
+/// It lives in a per-`Lua` singleton so that a script overwriting or clearing the `string` global
+/// does not change method lookup on strings.
+#[derive(Copy, Clone, Collect)]
+#[collect(no_drop)]
+pub struct StringLib<'gc>(pub Table<'gc>);
+
+impl<'gc> Singleton<'gc> for StringLib<'gc> {
+    fn create(ctx: Context<'gc>) -> Self {
+        Self(Table::new(&ctx))
+    }
+}
+
 pub fn index<'gc>(
     ctx: Context<'gc>,
     table: Value<'gc>,
     key: Value<'gc>,
 ) -> Result<MetaResult<'gc, 2>, MetaOperatorError> {
     let idx = match table {
+        // Strings have no fields of their own; lookups go to the string library.
+        Value::String(_) => {
+            let lib = ctx.singleton::<Rootable![StringLib<'_>]>().0;
+            return Ok(MetaResult::Value(lib.get_value(ctx, key)));
+        }
         Value::Table(table) => {
             let v = table.get_value(ctx, key);
             if !v.is_nil() {
@@ -317,15 +337,19 @@ pub fn new_index<'gc>(
             };
 
             if idx.is_nil() {
-                return Err(
-                    MetaOperatorError::Unary(MetaMethod::NewIndex, table.type_name()).into(),
-                );
+                return Err(MetaOperatorError::Unary(
+                    MetaMethod::NewIndex,
+                    table.type_name(),
+                ));
             }
 
             idx
         }
         _ => {
-            return Err(MetaOperatorError::Unary(MetaMethod::NewIndex, table.type_name()).into());
+            return Err(MetaOperatorError::Unary(
+                MetaMethod::NewIndex,
+                table.type_name(),
+            ));
         }
     };
 
@@ -797,29 +821,37 @@ fn estimate_concatenated_len<'gc>(
     Ok(Some(len))
 }
 
+/// Fast path for concatenating values that are all strings or numbers. Returns `None` if any
+/// value needs a metamethod, in which case the caller must fall back to the sequence-based
+/// implementation.
+fn concat_many_fast<'gc>(
+    ctx: Context<'gc>,
+    values: &[Value<'gc>],
+) -> Result<Option<Value<'gc>>, MetaOperatorError> {
+    // Since we have to make two passes to check for complex types,
+    // estimate the length in the first pass.
+    let Some(len) = estimate_concatenated_len(values)? else {
+        return Ok(None);
+    };
+
+    let mut bytes = Vec::with_capacity(len);
+    for value in values {
+        match value {
+            Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
+            Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
+            Value::String(s) => bytes.extend(s.as_bytes()),
+            _ => unreachable!(),
+        }
+    }
+    Ok(Some(Value::String(ctx.intern(&bytes))))
+}
+
 pub fn concat_many<'gc>(
     ctx: Context<'gc>,
     values: &[Value<'gc>],
 ) -> Result<ConcatMetaResult<'gc>, MetaOperatorError> {
-    // Fast path scope; never loops, returns if successful, otherwise
-    // breaks to fall back to the slow impl.
-    loop {
-        // Since we have to make two passes to check for complex types,
-        // estimate the length in the first pass.
-        let Some(len) = estimate_concatenated_len(values)? else {
-            break;
-        };
-
-        let mut bytes = Vec::with_capacity(len);
-        for value in values {
-            match value {
-                Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
-                Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
-                Value::String(s) => bytes.extend(s.as_bytes()),
-                _ => unreachable!(),
-            }
-        }
-        return Ok(ConcatMetaResult::Value(Value::String(ctx.intern(&bytes))));
+    if let Some(value) = concat_many_fast(ctx, values)? {
+        return Ok(ConcatMetaResult::Value(value));
     }
 
     // Fall back to a sequence-based implemenation to handle metamethods
@@ -842,6 +874,57 @@ pub fn concat_many<'gc>(
     Ok(ConcatMetaResult::Call(func.into()))
 }
 
+/// Fast path for concatenating strings or numbers with a separator. Returns `None` if the
+/// separator or any value needs a metamethod, in which case the caller must fall back to the
+/// sequence-based implementation.
+fn concat_separated_fast<'gc>(
+    ctx: Context<'gc>,
+    values: &[Value<'gc>],
+    separator: Value<'gc>,
+) -> Result<Option<Value<'gc>>, MetaOperatorError> {
+    let Some(sep_str) = separator.into_string(ctx) else {
+        return Ok(None);
+    };
+
+    // Since we have to make two passes to check for complex types,
+    // estimate the length in the first pass.
+    let Some(len) = estimate_concatenated_len(values)? else {
+        return Ok(None);
+    };
+
+    let sep_count = values.len().saturating_sub(1);
+    let total_len = sep_count
+        .checked_mul(sep_str.len() as usize)
+        .and_then(|l| l.checked_add(len))
+        .ok_or(MetaOperatorError::ConcatOverflow)?;
+
+    // Should this be allocated in-place in the GC heap?
+    let mut bytes = Vec::with_capacity(total_len);
+
+    let mut iter = values.iter();
+    if let Some(val) = iter.next() {
+        match val {
+            Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
+            Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
+            Value::String(s) => bytes.extend(s.as_bytes()),
+            _ => unreachable!(),
+        }
+
+        for val in iter.by_ref() {
+            bytes.extend(&*sep_str);
+            match val {
+                Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
+                Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
+                Value::String(s) => bytes.extend(s.as_bytes()),
+                _ => unreachable!(),
+            }
+        }
+    }
+    drop(iter);
+
+    Ok(Some(Value::String(ctx.intern(&bytes))))
+}
+
 pub fn concat_separated<'gc>(
     ctx: Context<'gc>,
     values: &[Value<'gc>],
@@ -851,51 +934,8 @@ pub fn concat_separated<'gc>(
         return concat_many(ctx, values);
     }
 
-    // Fast path scope; never loops, returns if successful, otherwise
-    // breaks to fall back to the slow impl.
-    loop {
-        let sep_str = match separator.into_string(ctx) {
-            Some(s) => s,
-            None => break,
-        };
-
-        // Since we have to make two passes to check for complex types,
-        // estimate the length in the first pass.
-        let Some(len) = estimate_concatenated_len(values)? else {
-            break;
-        };
-
-        let sep_count = values.len().saturating_sub(1);
-        let total_len = sep_count
-            .checked_mul(sep_str.len() as usize)
-            .and_then(|l| l.checked_add(len))
-            .ok_or(MetaOperatorError::ConcatOverflow)?;
-
-        // Should this be allocated in-place in the GC heap?
-        let mut bytes = Vec::with_capacity(total_len);
-
-        let mut iter = values.iter();
-        if let Some(val) = iter.next() {
-            match val {
-                Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
-                Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
-                Value::String(s) => bytes.extend(s.as_bytes()),
-                _ => unreachable!(),
-            }
-
-            while let Some(val) = iter.next() {
-                bytes.extend(&*sep_str);
-                match val {
-                    Value::Integer(i) => write!(&mut bytes, "{}", i).unwrap(),
-                    Value::Number(n) => write!(&mut bytes, "{}", n).unwrap(),
-                    Value::String(s) => bytes.extend(s.as_bytes()),
-                    _ => unreachable!(),
-                }
-            }
-        }
-        drop(iter);
-
-        return Ok(ConcatMetaResult::Value(Value::String(ctx.intern(&bytes))));
+    if let Some(value) = concat_separated_fast(ctx, values, separator)? {
+        return Ok(ConcatMetaResult::Value(value));
     }
 
     // Fall back to a sequence-based implemenation to handle metamethods
