@@ -43,10 +43,10 @@ allocator-api2.workspace = true
 anyhow.workspace = true
 gc-arena.workspace = true
 hashbrown.workspace = true
-lsonar = "0.2.4"
 rand.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 clap = { version = "4.5", features = ["cargo"] }
+proptest = "1.12.0"
 rustyline = "14.0"
