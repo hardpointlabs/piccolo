@@ -236,7 +236,7 @@ impl<'gc> Executor<'gc> {
                         top_state.return_to(bottom);
                     }
                     Err(err) => {
-                        top_state.frames.push(Frame::Error(err.into()));
+                        top_state.frames.push(Frame::Error(err));
                     }
                 }
                 drop(res_state);

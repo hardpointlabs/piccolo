@@ -193,8 +193,8 @@ impl<'gc, T: FromValue<'gc>, const N: usize> FromValue<'gc> for [T; N] {
     fn from_value(ctx: Context<'gc>, value: Value<'gc>) -> Result<Self, TypeError> {
         if let Value::Table(table) = value {
             let mut res: [Option<T>; N] = array::from_fn(|_| None);
-            for i in 0..N {
-                res[i] = Some(table.get(ctx, i64::try_from(i).unwrap() + 1)?);
+            for (i, slot) in res.iter_mut().enumerate() {
+                *slot = Some(table.get(ctx, i64::try_from(i).unwrap() + 1)?);
             }
             Ok(res.map(|r| r.unwrap()))
         } else {
@@ -484,8 +484,8 @@ impl<'gc, I: FromValue<'gc>, const N: usize> FromMultiValue<'gc> for Variadic<[I
         mut values: impl Iterator<Item = Value<'gc>>,
     ) -> Result<Self, TypeError> {
         let mut res: [Option<I>; N] = array::from_fn(|_| None);
-        for i in 0..N {
-            res[i] = Some(I::from_value(ctx, values.next().unwrap_or(Value::Nil))?);
+        for slot in res.iter_mut() {
+            *slot = Some(I::from_value(ctx, values.next().unwrap_or(Value::Nil))?);
         }
 
         Ok(Self(res.map(|v| v.unwrap())))

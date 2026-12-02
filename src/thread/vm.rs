@@ -88,7 +88,7 @@ pub(super) fn run_vm<'gc>(
 
             Operation::GetTable { dest, table, key } => {
                 let table = registers.stack_frame[table.0 as usize];
-                let key = get_rc(&registers.stack_frame, &current_prototype.constants, key);
+                let key = get_rc(registers.stack_frame, &current_prototype.constants, key);
                 match meta_ops::index(ctx, table, key)? {
                     MetaResult::Value(v) => {
                         registers.stack_frame[dest.0 as usize] = v;
@@ -107,8 +107,8 @@ pub(super) fn run_vm<'gc>(
 
             Operation::SetTable { table, key, value } => {
                 let table = registers.stack_frame[table.0 as usize];
-                let key = get_rc(&registers.stack_frame, &current_prototype.constants, key);
-                let value = get_rc(&registers.stack_frame, &current_prototype.constants, value);
+                let key = get_rc(registers.stack_frame, &current_prototype.constants, key);
+                let value = get_rc(registers.stack_frame, &current_prototype.constants, value);
                 if let Some(call) = meta_ops::new_index(ctx, table, key, value)? {
                     lua_frame.call_meta_function(
                         ctx,
@@ -122,7 +122,7 @@ pub(super) fn run_vm<'gc>(
 
             Operation::GetUpTable { dest, table, key } => {
                 let table = registers.get_upvalue(&ctx, current_upvalues[table.0 as usize]);
-                let key = get_rc(&registers.stack_frame, &current_prototype.constants, key);
+                let key = get_rc(registers.stack_frame, &current_prototype.constants, key);
                 match meta_ops::index(ctx, table, key)? {
                     MetaResult::Value(v) => {
                         registers.stack_frame[dest.0 as usize] = v;
@@ -141,8 +141,8 @@ pub(super) fn run_vm<'gc>(
 
             Operation::SetUpTable { table, key, value } => {
                 let table = registers.get_upvalue(&ctx, current_upvalues[table.0 as usize]);
-                let key = get_rc(&registers.stack_frame, &current_prototype.constants, key);
-                let value = get_rc(&registers.stack_frame, &current_prototype.constants, value);
+                let key = get_rc(registers.stack_frame, &current_prototype.constants, key);
+                let value = get_rc(registers.stack_frame, &current_prototype.constants, value);
                 if let Some(call) = meta_ops::new_index(ctx, table, key, value)? {
                     lua_frame.call_meta_function(
                         ctx,
@@ -219,7 +219,7 @@ pub(super) fn run_vm<'gc>(
                 for &desc in proto.upvalues.iter() {
                     match desc {
                         UpValueDescriptor::Environment => {
-                            return Err(VMError::BadEnvUpValue.into());
+                            return Err(VMError::BadEnvUpValue);
                         }
                         UpValueDescriptor::ParentLocal(reg) => {
                             upvalues.push(registers.open_upvalue(&ctx, reg));
@@ -275,6 +275,9 @@ pub(super) fn run_vm<'gc>(
                             let (index, overflow) = index.overflowing_add(step);
                             registers.stack_frame[base.0 as usize] = Value::Integer(index);
 
+                            // The negated comparisons are deliberate: they treat NaN as past the
+                            // end of the loop, which the float loop below relies on as well.
+                            #[allow(clippy::neg_cmp_op_on_partial_ord)]
                             let past_end = overflow
                                 || if step < 0 {
                                     !(index as f64 >= limit)
@@ -300,6 +303,7 @@ pub(super) fn run_vm<'gc>(
                             let index = index + step;
                             registers.stack_frame[base.0 as usize] = Value::Number(index);
 
+                            #[allow(clippy::neg_cmp_op_on_partial_ord)]
                             let past_end = if step < 0.0 {
                                 !(index >= limit)
                             } else {
@@ -335,7 +339,7 @@ pub(super) fn run_vm<'gc>(
 
             Operation::Method { base, table, key } => {
                 let table = registers.stack_frame[table.0 as usize];
-                let key = get_rc(&registers.stack_frame, &current_prototype.constants, key);
+                let key = get_rc(registers.stack_frame, &current_prototype.constants, key);
                 registers.stack_frame[base.0 as usize + 1] = table;
                 match meta_ops::index(ctx, table, key)? {
                     MetaResult::Value(v) => {
@@ -414,8 +418,8 @@ pub(super) fn run_vm<'gc>(
                 left,
                 right,
             } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::equal(ctx, left, right)? {
                     MetaResult::Value(v) => {
                         if v.to_bool() == skip_if {
@@ -439,8 +443,8 @@ pub(super) fn run_vm<'gc>(
                 left,
                 right,
             } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::less_than(ctx, left, right)? {
                     MetaResult::Value(v) => {
                         if v.to_bool() == skip_if {
@@ -464,8 +468,8 @@ pub(super) fn run_vm<'gc>(
                 left,
                 right,
             } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::less_equal(ctx, left, right)? {
                     MetaResult::Value(v) => {
                         if v.to_bool() == skip_if {
@@ -522,8 +526,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Add { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::add(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -539,8 +543,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Sub { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::subtract(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -556,8 +560,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Mul { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::multiply(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -573,8 +577,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Div { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::float_divide(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -590,8 +594,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::IDiv { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::floor_divide(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -607,8 +611,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Mod { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::modulo(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -624,8 +628,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::Pow { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::exponentiate(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -641,8 +645,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::BitAnd { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::bitwise_and(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -658,8 +662,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::BitOr { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::bitwise_or(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -675,8 +679,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::BitXor { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::bitwise_xor(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -692,8 +696,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::ShiftLeft { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::shift_left(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {
@@ -709,8 +713,8 @@ pub(super) fn run_vm<'gc>(
             }
 
             Operation::ShiftRight { dest, left, right } => {
-                let left = get_rc(&registers.stack_frame, &current_prototype.constants, left);
-                let right = get_rc(&registers.stack_frame, &current_prototype.constants, right);
+                let left = get_rc(registers.stack_frame, &current_prototype.constants, left);
+                let right = get_rc(registers.stack_frame, &current_prototype.constants, right);
                 match meta_ops::shift_right(ctx, left, right)? {
                     MetaResult::Value(v) => registers.stack_frame[dest.0 as usize] = v,
                     MetaResult::Call(call) => {

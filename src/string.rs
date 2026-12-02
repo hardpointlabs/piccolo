@@ -90,7 +90,7 @@ impl<'gc> String<'gc> {
             assert!(s.len() <= N);
             let mut string = InlineString {
                 header: StringInner {
-                    hash: str_hash(&s),
+                    hash: str_hash(s),
                     buffer: Buffer::Inline(s.len()),
                 },
                 array: [0; N],
@@ -149,8 +149,7 @@ impl<'gc> String<'gc> {
                     let (_, offset) = layout
                         .extend(alloc::Layout::array::<u8>(len).unwrap())
                         .unwrap();
-                    let data =
-                        (Gc::as_ptr(self.0) as *const u8).offset(offset as isize) as *const u8;
+                    let data = (Gc::as_ptr(self.0) as *const u8).add(offset);
                     slice::from_raw_parts(data, len)
                 }
             }
@@ -173,6 +172,10 @@ impl<'gc> fmt::Debug for String<'gc> {
 impl<'gc> String<'gc> {
     pub fn len(self) -> i64 {
         self.as_bytes().len().try_into().unwrap()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.as_bytes().is_empty()
     }
 
     pub fn to_str(self) -> Result<&'gc str, Utf8Error> {
@@ -290,19 +293,10 @@ impl<'gc> InternedDynStrings<'gc> {
 
 #[derive(Copy, Clone, Collect)]
 #[collect(no_drop)]
-struct InternedStaticStrings<'gc>(
-    Gc<
-        'gc,
-        RefLock<
-            HashMap<
-                Static<*const [u8]>,
-                String<'gc>,
-                BuildHasherDefault<AHasher>,
-                MetricsAlloc<'gc>,
-            >,
-        >,
-    >,
-);
+struct InternedStaticStrings<'gc>(Gc<'gc, RefLock<StaticStringMap<'gc>>>);
+
+type StaticStringMap<'gc> =
+    HashMap<Static<*const [u8]>, String<'gc>, BuildHasherDefault<AHasher>, MetricsAlloc<'gc>>;
 
 impl<'gc> InternedStaticStrings<'gc> {
     fn new(mc: &Mutation<'gc>) -> Self {
