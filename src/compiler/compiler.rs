@@ -807,6 +807,7 @@ impl<S: StringInterner> Compiler<S> {
                 FunctionRef::Named(name.clone(), self.current_function.current_line_number),
                 &parameters,
                 function_statement.definition.has_varargs,
+                self.needs_implicit_arg(&function_statement.definition),
                 &function_statement.definition.body,
             )?
         } else {
@@ -814,6 +815,7 @@ impl<S: StringInterner> Compiler<S> {
                 FunctionRef::Named(name.clone(), self.current_function.current_line_number),
                 &function_statement.definition.parameters,
                 function_statement.definition.has_varargs,
+                self.needs_implicit_arg(&function_statement.definition),
                 &function_statement.definition.body,
             )?
         };
@@ -1095,6 +1097,7 @@ impl<S: StringInterner> Compiler<S> {
             ),
             &local_function.definition.parameters,
             local_function.definition.has_varargs,
+            self.needs_implicit_arg(&local_function.definition),
             &local_function.definition.body,
         )?;
 
@@ -1188,6 +1191,7 @@ impl<S: StringInterner> Compiler<S> {
             FunctionRef::Expression(self.current_function.current_line_number),
             &function.parameters,
             function.has_varargs,
+            self.needs_implicit_arg(function),
             &function.body,
         )?;
         Ok(ExprDescriptor::Closure(proto))
@@ -1342,6 +1346,7 @@ impl<S: StringInterner> Compiler<S> {
         reference: FunctionRef<S::String>,
         parameters: &[S::String],
         has_varargs: bool,
+        implicit_arg: bool,
         body: &Block<S::String>,
     ) -> Result<PrototypeIndex, CompileErrorKind> {
         let old_current = mem::replace(
@@ -1349,7 +1354,14 @@ impl<S: StringInterner> Compiler<S> {
             CompilerFunction::start(reference, parameters, has_varargs)?,
         );
         self.upper_functions.push(old_current);
+        if implicit_arg {
+            self.implicit_arg()?;
+        }
         self.block(body)?;
+        if implicit_arg {
+            let (_, arg, _) = self.current_function.locals.pop().unwrap();
+            self.current_function.register_allocator.free(arg);
+        }
         let proto = mem::replace(
             &mut self.current_function,
             self.upper_functions.pop().unwrap(),
@@ -1361,6 +1373,70 @@ impl<S: StringInterner> Compiler<S> {
                 .try_into()
                 .map_err(|_| CompileErrorKind::Functions)?,
         ))
+    }
+
+    // Lua 5.1 with `LUA_COMPAT_VARARG` (as embedded by Redis) gives a vararg function whose body
+    // never uses `...` an implicit local `arg`, set to `{...}` with `arg.n` holding the number of
+    // varargs (see `VARARG_NEEDSARG` in Lua 5.1's lparser.c). Functions that use `...` get no `arg`
+    // local, and a parameter named `arg` takes precedence over the implicit one.
+    fn needs_implicit_arg(&self, definition: &FunctionDefinition<S::String>) -> bool {
+        definition.has_varargs
+            && !definition.uses_varargs
+            && !definition
+                .parameters
+                .iter()
+                .any(|p| p.as_ref() == b"arg")
+    }
+
+    // Declares the implicit `arg` local in the current function, which must have just been started,
+    // and fills it with the varargs. Equivalent to `local arg = {...}; arg.n = select('#', ...)`,
+    // without depending on the global `select`.
+    fn implicit_arg(&mut self) -> Result<(), CompileErrorKind> {
+        let table = self
+            .current_function
+            .register_allocator
+            .push(1)
+            .ok_or(CompileErrorKind::Registers)?;
+        self.current_function.operations.push(Operation::NewTable {
+            dest: table,
+            array_size: 0,
+            map_size: 1,
+        });
+
+        // `SetList` stores the last index it set in the register after the table, so after storing
+        // every vararg from index 0 this register holds the vararg count.
+        let index = self
+            .current_function
+            .register_allocator
+            .push(1)
+            .ok_or(CompileErrorKind::Registers)?;
+        assert_eq!(index.0, table.0 + 1);
+        self.expr_discharge(
+            ExprDescriptor::Constant(Constant::Integer(0)),
+            ExprDestination::Register(index),
+        )?;
+        self.current_function.operations.push(Operation::VarArgs {
+            dest: RegisterIndex(index.0.checked_add(1).ok_or(CompileErrorKind::Registers)?),
+            count: VarCount::variable(),
+        });
+        self.current_function.operations.push(Operation::SetList {
+            base: table,
+            count: VarCount::variable(),
+        });
+
+        let n = self.string_interner.intern(b"n");
+        self.set_rtable(
+            table,
+            ExprDescriptor::Constant(Constant::String(n)),
+            ExprDescriptor::Variable(VariableDescriptor::Local(index, LocalAttributes::NONE)),
+        )?;
+        self.current_function.register_allocator.free(index);
+
+        let arg = self.string_interner.intern(b"arg");
+        self.current_function
+            .locals
+            .push((arg, table, LocalAttributes::NONE));
+        Ok(())
     }
 
     fn find_variable(
