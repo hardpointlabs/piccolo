@@ -38,8 +38,9 @@ jobs:
       run: cargo test --verbose
 
   differential:
-    # Compares the pattern matcher with stock Lua 5.4 on generated cases. Runs only after the
-    # build and tests pass. PICCOLO_STOCK_LUA makes a missing interpreter a failure here.
+    # Compares the pattern matcher and table.remove with stock Lua 5.4 on generated cases. Runs
+    # only after the build and tests pass. PICCOLO_STOCK_LUA makes a missing interpreter a failure
+    # here.
     needs: build
     runs-on: blacksmith-4vcpu-ubuntu-2404-arm
     env:
@@ -73,3 +74,5 @@ jobs:
         lua5.4 -v
     - name: Pattern differential tests
       run: cargo test --test pattern_differential --verbose
+    - name: table.remove differential tests
+      run: cargo test --test table_remove_differential --verbose
