@@ -22,7 +22,7 @@ gc-arena = { version = "0.7", features = ["hashbrown"] }
 hashbrown = "0.17"
 rand = { version = "0.8", features = ["small_rng"] }
 serde = "1.0"
-thiserror = "1.0"
+thiserror = "2.0"
 
 piccolo = { path = "./", version = "0.3.3" }
 
