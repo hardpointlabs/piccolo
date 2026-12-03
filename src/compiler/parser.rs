@@ -1,4 +1,4 @@
-use std::{fmt, ops, rc::Rc};
+use std::{fmt, mem, ops, rc::Rc};
 
 use thiserror::Error;
 
@@ -277,6 +277,11 @@ pub struct SuffixedExpression<S> {
 pub struct FunctionDefinition<S> {
     pub parameters: Vec<S>,
     pub has_varargs: bool,
+    /// True if `...` appears directly in this function's body (not counting nested functions).
+    ///
+    /// Used for Lua 5.1's `LUA_COMPAT_VARARG`: a vararg function whose body never uses `...`
+    /// gets an implicit `arg` local.
+    pub uses_varargs: bool,
     pub body: Block<S>,
 }
 
@@ -354,6 +359,7 @@ where
         lexer: Lexer::new(source, interner),
         read_buffer: Vec::new(),
         recursion_guard: Rc::new(()),
+        uses_varargs: false,
     }
     .parse_chunk()
 }
@@ -362,6 +368,9 @@ struct Parser<'a, S: StringInterner> {
     lexer: Lexer<'a, S>,
     read_buffer: Vec<LineAnnotated<Token<S::String>>>,
     recursion_guard: Rc<()>,
+    // Set when `...` is parsed; saved and reset around each function body, so it records whether
+    // the innermost function being parsed uses `...` directly.
+    uses_varargs: bool,
 }
 
 impl<S: StringInterner> Parser<'_, S> {
@@ -820,6 +829,7 @@ impl<S: StringInterner> Parser<'_, S> {
             }
             Token::Dots => {
                 self.take_next()?;
+                self.uses_varargs = true;
                 SimpleExpression::VarArgs
             }
             Token::LeftBrace => SimpleExpression::TableConstructor(self.parse_table_constructor()?),
@@ -992,12 +1002,16 @@ impl<S: StringInterner> Parser<'_, S> {
         }
         self.expect_next(Token::RightParen)?;
 
-        let body = self.parse_block()?;
+        let outer_uses_varargs = mem::replace(&mut self.uses_varargs, false);
+        let body = self.parse_block();
+        let uses_varargs = mem::replace(&mut self.uses_varargs, outer_uses_varargs);
+        let body = body?;
         self.expect_next(Token::End)?;
 
         Ok(FunctionDefinition {
             parameters,
             has_varargs,
+            uses_varargs,
             body,
         })
     }
