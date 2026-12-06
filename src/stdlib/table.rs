@@ -188,8 +188,20 @@ async fn index_set_helper(
 
 const FUEL_PER_SHIFTED_ITEM: i32 = 1;
 
-// Minor difference from PRLua: When the table is empty, table.remove(t, #t),
-// will return nil, even if the table has an element at index 0.
+// Consume the fuel for shifting one element, and return control to the `Executor` if there is none
+// left. `__len` can make `table.insert` and `table.remove` shift any number of elements, so without
+// this a script could prevent `Executor::step` from ever returning.
+async fn consume_shift_fuel(seq: &mut AsyncSequence) {
+    let should_continue = seq.enter(|_, _, mut exec, _| {
+        let fuel = exec.fuel();
+        fuel.consume(FUEL_PER_SHIFTED_ITEM);
+        fuel.should_continue()
+    });
+    if !should_continue {
+        seq.pending().await;
+    }
+}
+
 fn table_remove_impl<'gc>(
     ctx: Context<'gc>,
     mut exec: Execution<'gc, '_>,
@@ -258,47 +270,43 @@ fn table_remove_impl<'gc>(
                 })?
             };
 
-            let index = index.unwrap_or(length);
-
-            // either index and length are zero, or index == length + 1 (without overflow)
-            if (index == 0 && length == 0) || index.saturating_sub(1) == length {
-                seq.enter(|_, _, _, mut stack| {
-                    stack.push_back(Value::Nil);
-                });
-                Ok(SequenceReturn::Return)
-            } else if index >= 1 && index <= length {
-                // Get the value of the element to remove; we'll keep it on the stack.
-                index_helper(&mut seq, &table, index, 0).await?;
-
-                // Could make this more efficient by inlining the stack manipulation;
-                // only pushing the table once.
-                for i in index..length {
-                    // Push table[i + 1] onto stack
-                    index_helper(&mut seq, &table, i + 1, 1).await?;
-                    let value = seq.enter(|ctx, locals, _, mut stack| {
-                        locals.stash(&ctx, stack.pop_back().unwrap_or_default())
-                    });
-                    // table[i] = table[i + 1]
-                    index_set_helper(&mut seq, &table, i, value, 1).await?;
-
-                    seq.enter(|_, _, mut exec, _| {
-                        exec.fuel().consume(FUEL_PER_SHIFTED_ITEM);
-                    });
-                }
-
-                let nil = seq.enter(|ctx, locals, _, _| locals.stash(&ctx, Value::Nil));
-                // table[length] = nil
-                index_set_helper(&mut seq, &table, length, nil, 1).await?;
-
-                // The last value is still on the stack
-                Ok(SequenceReturn::Return)
-            } else {
-                seq.try_enter(|ctx, _, _, _| {
+            // This follows PUC-Rio Lua 5.4's `tremove` step for step, so that the same
+            // metamethods run in the same order. In particular `table[pos]` is read and cleared
+            // even when `pos` is the length or one past it, and a negative length is allowed.
+            let pos = index.unwrap_or(length);
+            if !remove_position_valid(pos, length) {
+                return seq.try_enter(|ctx, _, _, _| {
                     Err("Invalid index passed to table.remove"
                         .into_value(ctx)
                         .into())
-                })
+                });
             }
+
+            // Get the value of the element to remove; we'll keep it on the stack.
+            index_helper(&mut seq, &table, pos, 0).await?;
+
+            // Could make this more efficient by inlining the stack manipulation;
+            // only pushing the table once.
+            let mut i = pos;
+            while i < length {
+                // Push table[i + 1] onto stack
+                index_helper(&mut seq, &table, i + 1, 1).await?;
+                let value = seq.enter(|ctx, locals, _, mut stack| {
+                    locals.stash(&ctx, stack.pop_back().unwrap_or_default())
+                });
+                // table[i] = table[i + 1]
+                index_set_helper(&mut seq, &table, i, value, 1).await?;
+
+                consume_shift_fuel(&mut seq).await;
+                i += 1;
+            }
+
+            let nil = seq.enter(|ctx, locals, _, _| locals.stash(&ctx, Value::Nil));
+            // table[i] = nil, where i is the length unless pos was past it
+            index_set_helper(&mut seq, &table, i, nil, 1).await?;
+
+            // The removed value is still on the stack
+            Ok(SequenceReturn::Return)
         }
     });
     Ok(CallbackReturn::Sequence(s))
@@ -430,9 +438,7 @@ fn table_insert_impl<'gc>(
                     // table[i] = table[i - 1]
                     index_set_helper(&mut seq, &table, i, value, 0).await?;
 
-                    seq.enter(|_, _, mut exec, _| {
-                        exec.fuel().consume(FUEL_PER_SHIFTED_ITEM);
-                    });
+                    consume_shift_fuel(&mut seq).await;
                 }
             }
 
@@ -687,6 +693,23 @@ impl<'gc> Sequence<'gc> for Unpack<'gc> {
     }
 }
 
+// The bounds check of PUC-Rio Lua 5.4's `tremove`: a position other than the length itself must
+// lie in `[1, length + 1]`. The comparison is unsigned, so it cannot overflow, and a negative
+// length (which `__len` may return) accepts every positive position.
+//
+// One deliberate difference: PUC-Rio Lua accepts `math.mininteger` when the length is
+// `math.maxinteger`, because `pos - 1` wraps around, and then shifts 2^64 - 1 elements, which
+// never finishes. That position is rejected here instead.
+fn remove_position_valid(pos: i64, length: i64) -> bool {
+    if pos == length {
+        true
+    } else if pos == i64::MIN && length == i64::MAX {
+        false
+    } else {
+        (pos as u64).wrapping_sub(1) <= length as u64
+    }
+}
+
 #[derive(PartialEq, Debug)]
 enum RawArrayOpResult<T> {
     Success(T),
@@ -710,22 +733,22 @@ fn array_remove_shift<'gc>(
         length: usize,
         key: Option<i64>,
     ) -> RawArrayOpResult<Value<'gc>> {
-        let index;
-        if let Some(k) = key {
-            if k == 0 && length == 0 || k == length as i64 + 1 {
-                return RawArrayOpResult::Success(Value::Nil);
-            } else if k >= 1 && k <= length as i64 {
-                index = (k - 1) as usize;
-            } else {
-                return RawArrayOpResult::Failed;
-            }
-        } else {
-            if length == 0 {
-                return RawArrayOpResult::Success(Value::Nil);
-            } else {
-                index = length - 1;
-            }
+        let pos = key.unwrap_or(length as i64);
+        if !remove_position_valid(pos, length as i64) {
+            return RawArrayOpResult::Failed;
         }
+
+        if pos < 1 || pos > length as i64 {
+            // `pos` is 0 on an empty table, or `length + 1`. Like PUC-Rio Lua, return whatever is
+            // stored there and clear it; nothing needs shifting. Removing an integer key cannot
+            // fail.
+            return RawArrayOpResult::Success(
+                table
+                    .set(Value::Integer(pos), Value::Nil)
+                    .unwrap_or_default(),
+            );
+        }
+        let index = (pos - 1) as usize;
 
         let array = table.array_mut();
         if length > array.len() {
