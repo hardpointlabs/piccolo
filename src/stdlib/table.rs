@@ -188,6 +188,20 @@ async fn index_set_helper(
 
 const FUEL_PER_SHIFTED_ITEM: i32 = 1;
 
+// Consume the fuel for shifting one element, and return control to the `Executor` if there is none
+// left. `__len` can make `table.insert` and `table.remove` shift any number of elements, so without
+// this a script could prevent `Executor::step` from ever returning.
+async fn consume_shift_fuel(seq: &mut AsyncSequence) {
+    let should_continue = seq.enter(|_, _, mut exec, _| {
+        let fuel = exec.fuel();
+        fuel.consume(FUEL_PER_SHIFTED_ITEM);
+        fuel.should_continue()
+    });
+    if !should_continue {
+        seq.pending().await;
+    }
+}
+
 fn table_remove_impl<'gc>(
     ctx: Context<'gc>,
     mut exec: Execution<'gc, '_>,
@@ -283,9 +297,7 @@ fn table_remove_impl<'gc>(
                 // table[i] = table[i + 1]
                 index_set_helper(&mut seq, &table, i, value, 1).await?;
 
-                seq.enter(|_, _, mut exec, _| {
-                    exec.fuel().consume(FUEL_PER_SHIFTED_ITEM);
-                });
+                consume_shift_fuel(&mut seq).await;
                 i += 1;
             }
 
@@ -426,9 +438,7 @@ fn table_insert_impl<'gc>(
                     // table[i] = table[i - 1]
                     index_set_helper(&mut seq, &table, i, value, 0).await?;
 
-                    seq.enter(|_, _, mut exec, _| {
-                        exec.fuel().consume(FUEL_PER_SHIFTED_ITEM);
-                    });
+                    consume_shift_fuel(&mut seq).await;
                 }
             }
 
