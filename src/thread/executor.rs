@@ -277,7 +277,12 @@ impl<'gc> Executor<'gc> {
                         top_state.frames.push(Frame::Error(err.into()));
                     } else {
                         // Tail call the thread resume if we can.
-                        if top_state.frames.is_empty() {
+                        //
+                        // The main thread is never replaced, as the `Executor` would then be left
+                        // with the resumed thread as its main thread. If that thread yielded, the
+                        // `Executor` would be suspended rather than finished, and restarting the
+                        // `Executor` would reset a coroutine that Lua may still be holding.
+                        if top_state.frames.is_empty() && thread_stack.len() > 1 {
                             thread_stack.pop();
                         } else {
                             top_state.frames.push(Frame::WaitThread);
