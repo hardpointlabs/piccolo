@@ -1,6 +1,28 @@
-use crate::{meta_ops, BoxSequence, Callback, CallbackReturn, Context, Table, Thread, ThreadMode};
+use crate::{
+    meta_ops, BoxSequence, Callback, CallbackReturn, Context, Error, Function, IntoValue, Table,
+    Thread, ThreadMode, Value,
+};
 
 use super::base::PCall;
+
+fn create_coroutine<'gc>(
+    ctx: Context<'gc>,
+    function: Value<'gc>,
+) -> Result<Thread<'gc>, Error<'gc>> {
+    let function: Function = meta_ops::call(ctx, function)?;
+    let thread = Thread::new(ctx);
+    thread.start_suspended(&ctx, function).unwrap();
+    Ok(thread)
+}
+
+/// If the given thread cannot be resumed, returns the same error message that PUC-Rio Lua does.
+fn check_resumable(thread: Thread<'_>) -> Result<(), &'static str> {
+    match thread.mode() {
+        ThreadMode::Suspended => Ok(()),
+        ThreadMode::Stopped => Err("cannot resume dead coroutine"),
+        _ => Err("cannot resume non-suspended coroutine"),
+    }
+}
 
 pub fn load_coroutine<'gc>(ctx: Context<'gc>) {
     let coroutine = Table::new(&ctx);
@@ -9,10 +31,7 @@ pub fn load_coroutine<'gc>(ctx: Context<'gc>) {
         ctx,
         "create",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
-            let thread = Thread::new(ctx);
-            thread
-                .start_suspended(&ctx, meta_ops::call(ctx, stack.get(0))?)
-                .unwrap();
+            let thread = create_coroutine(ctx, stack.get(0))?;
             stack.replace(ctx, thread);
             Ok(CallbackReturn::Return)
         }),
@@ -23,6 +42,10 @@ pub fn load_coroutine<'gc>(ctx: Context<'gc>) {
         "resume",
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
             let thread: Thread = stack.from_front(ctx)?;
+            if let Err(msg) = check_resumable(thread) {
+                stack.replace(ctx, (false, msg));
+                return Ok(CallbackReturn::Return);
+            }
             Ok(CallbackReturn::Resume {
                 thread,
                 then: Some(BoxSequence::new(&ctx, PCall)),
@@ -36,6 +59,22 @@ pub fn load_coroutine<'gc>(ctx: Context<'gc>) {
         Callback::from_fn(&ctx, |ctx, _, mut stack| {
             let thread: Thread = stack.from_front(ctx)?;
             Ok(CallbackReturn::Resume { thread, then: None })
+        }),
+    );
+
+    coroutine.set_field(
+        ctx,
+        "wrap",
+        Callback::from_fn(&ctx, |ctx, _, mut stack| {
+            let thread = create_coroutine(ctx, stack.get(0))?;
+            stack.replace(
+                ctx,
+                Callback::from_fn_with(&ctx, thread, |&thread, ctx, _, _| {
+                    check_resumable(thread).map_err(|msg| msg.into_value(ctx))?;
+                    Ok(CallbackReturn::Resume { thread, then: None })
+                }),
+            );
+            Ok(CallbackReturn::Return)
         }),
     );
 

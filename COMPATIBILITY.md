@@ -60,16 +60,16 @@ likely not be implemented due to differences between piccolo and PUC-Lua.
 
 ## Coroutine
 
-| Status | Function                | Differences | Notes |
-| ------ | ----------------------- | ----------- | ----- |
-| ⚫️️   | `close(co)`             |             |       |
-| 🔵     | `create(f)`             |             |       |
-| ⚫️️   | `isyieldable([co])`     |             |       |
-| 🔵     | `resume(co[, vals...])` |             |       |
-| 🔵     | `running()`             |             |       |
-| 🔵     | `status(co)`            |             |       |
-| ⚫️️   | `wrap(f)`               |             |       |
-| 🔵     | `yield(args...)`        |             |       |
+| Status | Function                | Differences                                             | Notes |
+| ------ | ----------------------- | ------------------------------------------------------- | ----- |
+| ⚫️️   | `close(co)`             |                                                         |       |
+| 🔵     | `create(f)`             |                                                         |       |
+| ⚫️️   | `isyieldable([co])`     |                                                         |       |
+| 🔵     | `resume(co[, vals...])` |                                                         |       |
+| 🔵     | `running()`             |                                                         |       |
+| 🔵     | `status(co)`            |                                                         |       |
+| 🔵     | `wrap(f)`               | Does not prefix string errors with position information |       |
+| 🔵     | `yield(args...)`        |                                                         |       |
 
 ## Package
 
