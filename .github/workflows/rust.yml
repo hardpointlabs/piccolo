@@ -32,6 +32,13 @@ jobs:
       with:
         key: ${{ github.repository }}-cargo-target
         path: target
+    - name: Install cargo-audit
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-audit@0.23.0
+    - name: Audit dependencies
+      # Runs before the build to fail fast. Unsound and yanked crates are only warnings by default.
+      run: cargo audit --deny unsound --deny yanked
     - name: Build
       run: cargo build --verbose
     - name: Run tests
